@@ -1,224 +1,338 @@
-local M = {}
-
--- Namespace for git blame virtual text
 local ns_id = vim.api.nvim_create_namespace("git_blame")
+local augroup = vim.api.nvim_create_augroup("GitBlame", { clear = true })
 
--- Constants
-local DEBOUNCE_TIME = 500 -- milliseconds
+local DEBOUNCE_MS = 500
+local NOT_COMMITTED = " Not Committed Yet"
 
--- State
-local check_timer_id = nil
-local last_line = nil
-local last_buf = nil
+local timer = nil
+local current_mark = nil
+local request_id = 0
+local user_name_cache = {}
 
--- Utility functions
-local function format_time_ago(timestamp)
-    if not timestamp then
-        return nil
-    end
+local function run_git(args, opts)
+  opts = opts or {}
 
-    local commit_time = tonumber(timestamp)
-    local now = os.time()
-    local diff = now - commit_time
+  local cmd = { "git" }
+  vim.list_extend(cmd, args)
 
-    local SECONDS = {
-        MINUTE = 60,
-        HOUR = 3600,
-        DAY = 86400,
-        WEEK = 604800,
-        MONTH = 2592000, -- 30 days
-        YEAR = 31536000  -- 365 days
-    }
-
-    if diff < SECONDS.MINUTE then
-        return "Now"
-    elseif diff < SECONDS.HOUR then
-        local minutes = math.floor(diff / SECONDS.MINUTE)
-        return string.format("%d minute%s ago", minutes, minutes == 1 and "" or "s")
-    elseif diff < SECONDS.DAY then
-        local hours = math.floor(diff / SECONDS.HOUR)
-        return string.format("%d hour%s ago", hours, hours == 1 and "" or "s")
-    elseif diff < SECONDS.WEEK then
-        local days = math.floor(diff / SECONDS.DAY)
-        return string.format("%d day%s ago", days, days == 1 and "" or "s")
-    elseif diff < SECONDS.MONTH then
-        local weeks = math.floor(diff / SECONDS.WEEK)
-        return string.format("%d week%s ago", weeks, weeks == 1 and "" or "s")
-    elseif diff < SECONDS.YEAR then
-        local months = math.floor(diff / SECONDS.MONTH)
-        return string.format("%d month%s ago", months, months == 1 and "" or "s")
-    else
-        local years = math.floor(diff / SECONDS.YEAR)
-        return string.format("%d year%s ago", years, years == 1 and "" or "s")
-    end
+  return vim.fn.jobstart(cmd, {
+    cwd = opts.cwd,
+    stdout_buffered = true,
+    stderr_buffered = true,
+    on_stdout = opts.on_stdout,
+    on_exit = opts.on_exit,
+  })
 end
 
-local function get_commit_info(hash, callback)
-    vim.fn.jobstart({ "git", "show", "-s", "--format=%s", hash }, {
-        stdout_buffered = true,
-        on_stdout = function(_, data)
-            if not data or #data < 1 then
-                return
-            end
-            callback(data[1])
-        end
-    })
+local function normalize_stdout(data)
+  if type(data) ~= "table" then
+    return {}
+  end
+
+  if data[#data] == "" then
+    table.remove(data, #data)
+  end
+
+  return data
 end
 
-local function check_modified_line(bufnr, line)
-    local mini_diff = require('mini.diff')
-    local buf_data = mini_diff.get_buf_data(bufnr)
-    if not buf_data then
-        vim.notify("Buffer data not available", vim.log.levels.WARN)
-        return false
-    end
-
-    for _, hunk in ipairs(buf_data.hunks) do
-        if line >= hunk.buf_start and line < hunk.buf_start + hunk.buf_count then
-            return true
-        end
-    end
-
-    return false
-end
-
-local function clear_blame_info(bufnr)
+local function clear_blame(bufnr)
+  if bufnr and vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, ns_id, 0, -1)
-    -- Reset state
-    last_buf = nil
-    last_line = nil
+  end
+  current_mark = nil
 end
 
-local function show_blame_info(bufnr, line, text)
-    vim.api.nvim_buf_set_extmark(bufnr, ns_id, line - 1, 0, {
-        virt_text = { { text, "GitBlameText" } },
-        virt_text_pos = "eol",
-        hl_mode = "combine",
+local function is_file_buffer(bufnr)
+  return vim.api.nvim_buf_is_valid(bufnr)
+    and vim.api.nvim_buf_is_loaded(bufnr)
+    and vim.bo[bufnr].buftype == ""
+    and vim.api.nvim_buf_get_name(bufnr) ~= ""
+end
+
+local function get_repo_root(file, callback)
+  run_git({ "-C", vim.fs.dirname(file), "rev-parse", "--show-toplevel" }, {
+    on_stdout = function(_, data)
+      data = normalize_stdout(data)
+      callback(data[1])
+    end,
+  })
+end
+
+local function get_relative_file(repo_root, file)
+  return vim.fs.relpath(repo_root, file) or file
+end
+
+local function get_user_name(repo_root, callback)
+  if user_name_cache[repo_root] ~= nil then
+    callback(user_name_cache[repo_root])
+    return
+  end
+
+  run_git({ "config", "user.name" }, {
+    cwd = repo_root,
+    on_stdout = function(_, data)
+      data = normalize_stdout(data)
+      local name = data[1] or ""
+      user_name_cache[repo_root] = name
+      callback(name)
+    end,
+  })
+end
+
+local function format_time_ago(timestamp)
+  local commit_time = tonumber(timestamp)
+  if not commit_time then
+    return nil
+  end
+
+  local diff = os.time() - commit_time
+  if diff < 0 then
+    return "Now"
+  end
+
+  local seconds = {
+    minute = 60,
+    hour = 3600,
+    day = 86400,
+    week = 604800,
+    month = 2592000,
+    year = 31536000,
+  }
+
+  if diff < seconds.minute then
+    return "Now"
+  elseif diff < seconds.hour then
+    local minutes = math.floor(diff / seconds.minute)
+    return string.format("%d minute%s ago", minutes, minutes == 1 and "" or "s")
+  elseif diff < seconds.day then
+    local hours = math.floor(diff / seconds.hour)
+    return string.format("%d hour%s ago", hours, hours == 1 and "" or "s")
+  elseif diff < seconds.week then
+    local days = math.floor(diff / seconds.day)
+    return string.format("%d day%s ago", days, days == 1 and "" or "s")
+  elseif diff < seconds.month then
+    local weeks = math.floor(diff / seconds.week)
+    return string.format("%d week%s ago", weeks, weeks == 1 and "" or "s")
+  elseif diff < seconds.year then
+    local months = math.floor(diff / seconds.month)
+    return string.format("%d month%s ago", months, months == 1 and "" or "s")
+  end
+
+  local years = math.floor(diff / seconds.year)
+  return string.format("%d year%s ago", years, years == 1 and "" or "s")
+end
+
+local function parse_blame_porcelain(lines)
+  local info = {}
+  local header = lines[1] or ""
+  info.hash = header:match("^(%S+)")
+
+  for _, line in ipairs(lines) do
+    local key, value = line:match("^([%w-]+) (.*)$")
+    if key == "author" then
+      info.author = value
+    elseif key == "author-time" then
+      info.author_time = value
+    elseif key == "summary" then
+      info.summary = value
+    end
+  end
+
+  return info
+end
+
+local function is_uncommitted(info)
+  return not info.hash or info.hash:match("^0+$") ~= nil
+end
+
+local function is_modified_line(bufnr, line)
+  local ok, mini_diff = pcall(require, "mini.diff")
+  if not ok then
+    return false
+  end
+
+  local data = mini_diff.get_buf_data(bufnr)
+  if not data or not data.hunks then
+    return false
+  end
+
+  for _, hunk in ipairs(data.hunks) do
+    if hunk.buf_count > 0 and line >= hunk.buf_start and line < hunk.buf_start + hunk.buf_count then
+      return true
+    end
+  end
+
+  return false
+end
+
+local function build_message(info, user_name)
+  if is_uncommitted(info) then
+    return NOT_COMMITTED
+  end
+
+  local author = info.author or "Unknown"
+  if user_name ~= "" and author == user_name then
+    author = "You"
+  end
+
+  local time_ago = format_time_ago(info.author_time) or "Unknown time"
+  local summary = info.summary or "No commit summary"
+
+  return string.format(" %s, %s • %s", author, time_ago, summary)
+end
+
+local function make_request(bufnr, file, line)
+  request_id = request_id + 1
+  return {
+    id = request_id,
+    bufnr = bufnr,
+    file = file,
+    line = line,
+  }
+end
+
+local function request_is_current(request)
+  if request.id ~= request_id or not vim.g.git_blame_enable then
+    return false
+  end
+
+  if not is_file_buffer(request.bufnr) then
+    return false
+  end
+
+  if vim.api.nvim_get_current_buf() ~= request.bufnr then
+    return false
+  end
+
+  if vim.api.nvim_buf_get_name(request.bufnr) ~= request.file then
+    return false
+  end
+
+  if vim.api.nvim_win_get_cursor(0)[1] ~= request.line then
+    return false
+  end
+
+  return request.line <= vim.api.nvim_buf_line_count(request.bufnr)
+end
+
+local function set_blame(request, text)
+  vim.schedule(function()
+    if not request_is_current(request) then
+      return
+    end
+
+    clear_blame(request.bufnr)
+    vim.api.nvim_buf_set_extmark(request.bufnr, ns_id, request.line - 1, 0, {
+      virt_text = { { text, "GitBlameText" } },
+      virt_text_pos = "eol",
+      hl_mode = "combine",
     })
-    last_buf = bufnr
-    last_line = line
+
+    current_mark = {
+      bufnr = request.bufnr,
+      line = request.line,
+    }
+  end)
 end
 
-local function format_blame_message(author, time_ago, summary)
-    -- Replace author name with "You" if it's the current user
-    local user = vim.fn.system("git config user.name"):gsub("\n", "")
-    if author == user then
-        author = "You"
-    end
+local function show_blame(request, repo_root, rel_file)
+  if is_modified_line(request.bufnr, request.line) then
+    set_blame(request, NOT_COMMITTED)
+    return
+  end
 
-    return string.format(" %s, %s • %s", author, time_ago, summary)
-end
+  local blame_output = {}
 
--- Show git blame for the current line
-local function show_git_blame()
-    if not vim.g.git_blame_enable then
+  run_git({ "blame", "--line-porcelain", "-L", request.line .. "," .. request.line, "--", rel_file }, {
+    cwd = repo_root,
+    on_stdout = function(_, data)
+      blame_output = normalize_stdout(data)
+    end,
+    on_exit = function(_, code)
+      if code ~= 0 then
+        vim.schedule(function()
+          if request_is_current(request) then
+            clear_blame(request.bufnr)
+          end
+        end)
         return
-    end
+      end
 
-    local bufnr = vim.api.nvim_get_current_buf()
-    local line = vim.api.nvim_win_get_cursor(0)[1]
-    local file = vim.fn.expand('%:p')
-
-    if last_buf == bufnr and last_line == line then
-        return
-    end
-
-    clear_blame_info(bufnr)
-
-    -- If buffer is modified, don't show git blame
-    if vim.bo[bufnr].modified then
-        return
-    end
-
-    -- Check if the file is in a git repository
-    vim.fn.jobstart({ "git", "ls-files", "--error-unmatch", file }, {
-        on_exit = function(_, code)
-            if code ~= 0 then
-                return
-            end
-
-            -- If the line is modified, show "Not Committed Yet"
-            if check_modified_line(bufnr, line) then
-                show_blame_info(bufnr, line, " Not Committed Yet")
-                return
-            end
-
-            -- Get git blame information
-            vim.fn.jobstart({ "git", "blame", "-L", line .. "," .. line, "--date=unix", file }, {
-                stdout_buffered = true,
-                on_stdout = function(_, data)
-                    if not data or #data < 1 or not data[1] then
-                        return
-                    end
-
-                    local blame_text = data[1]
-                    local info_part = blame_text:match("^[^)]+%)")
-                    if not info_part then
-                        show_blame_info(bufnr, line, " Not Committed Yet")
-                        return
-                    end
-
-                    local hash, author, timestamp = info_part:match("^(%x+)%s+%((.-)%s+(%d+)")
-                    if not hash or hash:match("^0+$") then
-                        show_blame_info(bufnr, line, " Not Committed Yet")
-                        return
-                    end
-
-                    local time_ago = format_time_ago(timestamp)
-                    if not time_ago then
-                        return
-                    end
-
-                    -- Get and display commit information
-                    get_commit_info(hash, function(summary)
-                        vim.schedule(function()
-                            local message = format_blame_message(author, time_ago, summary)
-                            show_blame_info(bufnr, line, message)
-                        end)
-                    end)
-                end
-            })
-        end
-    })
+      local info = parse_blame_porcelain(blame_output)
+      get_user_name(repo_root, function(user_name)
+        set_blame(request, build_message(info, user_name))
+      end)
+    end,
+  })
 end
 
 local function update_git_blame()
-    if check_timer_id ~= nil then
-        vim.fn.timer_stop(check_timer_id)
-    end
+  if timer ~= nil then
+    vim.fn.timer_stop(timer)
+  end
 
-    check_timer_id = vim.fn.timer_start(DEBOUNCE_TIME, function()
+  timer = vim.fn.timer_start(DEBOUNCE_MS, function()
+    timer = nil
+
+    vim.schedule(function()
+      if not vim.g.git_blame_enable then
+        return
+      end
+
+      local bufnr = vim.api.nvim_get_current_buf()
+      if not is_file_buffer(bufnr) then
+        clear_blame(bufnr)
+        return
+      end
+
+      local line = vim.api.nvim_win_get_cursor(0)[1]
+      if current_mark and current_mark.bufnr == bufnr and current_mark.line == line then
+        return
+      end
+
+      local file = vim.api.nvim_buf_get_name(bufnr)
+      local request = make_request(bufnr, file, line)
+      clear_blame(bufnr)
+
+      get_repo_root(file, function(repo_root)
         vim.schedule(function()
-            show_git_blame()
+          if not repo_root or repo_root == "" or not request_is_current(request) then
+            return
+          end
+
+          show_blame(request, repo_root, get_relative_file(repo_root, file))
         end)
-        check_timer_id = nil
+      end)
     end)
+  end)
 end
 
-function M.setup()
-    -- Enable git blame by default
-    vim.g.git_blame_enable = true
+local function setup()
+  vim.g.git_blame_enable = vim.g.git_blame_enable ~= false
 
-    -- Set up autocommands
-    vim.api.nvim_create_autocmd("CursorHold", {
-        callback = update_git_blame,
-        pattern = "*",
-        desc = "Update git blame info for the current line",
-    })
+  vim.api.nvim_clear_autocmds({ group = augroup })
 
-    vim.api.nvim_create_autocmd({ "CursorMoved", "InsertEnter", "TextChanged" }, {
-        callback = function()
-            clear_blame_info(vim.api.nvim_get_current_buf())
-        end,
-        pattern = "*",
-        desc = "Clear git blame info when cursor moves or enter insert mode",
-    })
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorHold" }, {
+    group = augroup,
+    callback = update_git_blame,
+    desc = "Update git blame info for the current line",
+  })
 
-    -- Set up keymaps
-    vim.keymap.set("n", "<leader>tb", function()
-        vim.g.git_blame_enable = not vim.g.git_blame_enable
-        clear_blame_info(vim.api.nvim_get_current_buf())
-    end, { desc = "Toggle git blame" })
+  vim.api.nvim_create_autocmd({ "CursorMoved", "InsertEnter", "TextChanged", "BufLeave", "BufWipeout" }, {
+    group = augroup,
+    callback = function(args)
+      request_id = request_id + 1
+      clear_blame(args.buf)
+    end,
+    desc = "Clear git blame info",
+  })
+
+  vim.api.nvim_create_user_command("GitBlameToggle", function()
+    vim.g.git_blame_enable = not vim.g.git_blame_enable
+    request_id = request_id + 1
+    clear_blame(vim.api.nvim_get_current_buf())
+  end, { desc = "Toggle git blame" })
 end
 
-return M
+setup()

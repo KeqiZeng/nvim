@@ -1,6 +1,4 @@
 require("basics")
 require("autocmds")
-require("commands")
 require("keymaps")
 require("plugins")
-require("colorscheme")

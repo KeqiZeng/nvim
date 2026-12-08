@@ -1,10 +1,5 @@
-return {
-    'echasnovski/mini.jump',
-    version = '*',
-    event = "BufReadPost",
-    opts = {
-        delay = {
-            idle_stop = 30000,
-        },
-    },
-}
+vim.pack.add({
+  { src = 'https://github.com/nvim-mini/mini.jump', version = 'stable' },
+})
+
+require('mini.jump').setup()

@@ -1,95 +1,94 @@
-return {
-    "jake-stewart/multicursor.nvim",
-    branch = "1.0",
-    event = "BufReadPost",
-    opts = {},
-    init = function()
-        local mc = require("multicursor-nvim")
-        local map = vim.keymap.set
+vim.pack.add({
+	{ src = "https://github.com/jake-stewart/multicursor.nvim", version = "1.0" },
+})
 
-        -- Add or skip cursor above/below the main cursor.
-        map({ "n", "v" }, "<leader>mk", function()
-            mc.lineAddCursor(-1)
-        end, { desc = "Add cursor above" })
+local mc = require("multicursor-nvim")
+local map = vim.keymap.set
 
-        map({ "n", "v" }, "<leader>mj", function()
-            mc.lineAddCursor(1)
-        end, { desc = "Add cursor below" })
+mc.setup()
 
-        map({ "n", "v" }, "<leader>mK", function()
-            mc.lineSkipCursor(-1)
-        end, { desc = "Skip cursor above" })
+-- Add or skip cursor above/below the main cursor.
+map({ "n", "x" }, "<leader>mk", function()
+	mc.lineAddCursor(-1)
+end, { desc = "Add cursor above" })
 
-        map({ "n", "v" }, "<leader>mJ", function()
-            mc.lineSkipCursor(1)
-        end, { desc = "Skip cursor below" })
+map({ "n", "x" }, "<leader>mj", function()
+	mc.lineAddCursor(1)
+end, { desc = "Add cursor below" })
 
-        -- Add or skip adding a new cursor by matching word/selection
-        map({ "n", "v" }, "<leader>mn", function()
-            mc.matchAddCursor(1)
-        end, { desc = "Add cursor on next matched word or selection" })
+map({ "n", "x" }, "<leader>mK", function()
+	mc.lineSkipCursor(-1)
+end, { desc = "Skip cursor above" })
 
-        map({ "n", "v" }, "<leader>ms", function()
-            mc.matchSkipCursor(1)
-        end, { desc = "Skip cursor on next matched word or selection" })
+map({ "n", "x" }, "<leader>mJ", function()
+	mc.lineSkipCursor(1)
+end, { desc = "Skip cursor below" })
 
-        map({ "n", "v" }, "<leader>mp", function()
-            mc.matchAddCursor(-1)
-        end, { desc = "Add cursor on previous matched word or selection" })
+-- Add or skip adding a new cursor by matching word/selection.
+map({ "n", "x" }, "<leader>mn", function()
+	mc.matchAddCursor(1)
+end, { desc = "Add cursor on next matched word or selection" })
 
-        map({ "n", "v" }, "<leader>mS", function()
-            mc.matchSkipCursor(-1)
-        end, { desc = "Skip cursor on previous matched word or selection" })
+map({ "n", "x" }, "<leader>ms", function()
+	mc.matchSkipCursor(1)
+end, { desc = "Skip cursor on next matched word or selection" })
 
-        -- Add all matches in the document
-        map({ "n", "v" }, "<leader>ma", mc.matchAllAddCursors, { desc = "Add cursor on all matched words or selections" })
+map({ "n", "x" }, "<leader>mp", function()
+	mc.matchAddCursor(-1)
+end, { desc = "Add cursor on previous matched word or selection" })
 
-        -- Rotate the main cursor.
-        map({ "n", "v" }, "<leader>mh", mc.prevCursor, { desc = "Rotate main cursor to previous" })
-        map({ "n", "v" }, "<leader>ml", mc.nextCursor, { desc = "Rotate main cursor to next" })
+map({ "n", "x" }, "<leader>mS", function()
+	mc.matchSkipCursor(-1)
+end, { desc = "Skip cursor on previous matched word or selection" })
 
-        -- Delete the main cursor.
-        map({ "n", "v" }, "<leader>mx", mc.deleteCursor, { desc = "Delete main cursor" })
+map({ "n", "x" }, "<leader>ma", mc.matchAllAddCursors, {
+	desc = "Add cursor on all matched words or selections",
+})
 
-        -- Add and remove cursors with control + left click.
-        map("n", "<C-leftmouse>", mc.handleMouse, { desc = "Add cursor with mouse" })
+-- Add and remove cursors with control + left click.
+map("n", "<C-leftmouse>", mc.handleMouse, { desc = "Add cursor with mouse" })
+map("n", "<C-leftdrag>", mc.handleMouseDrag, { desc = "Drag cursor with mouse" })
+map("n", "<C-leftrelease>", mc.handleMouseRelease, { desc = "Release cursor with mouse" })
 
-        -- Easy way to add and remove cursors using the main cursor.
-        map({ "n", "v" }, "<C-q>", mc.toggleCursor, { desc = "Add or remove a cursor with main cursor" })
+-- Easy way to add and remove cursors using the main cursor.
+map({ "n", "x" }, "<C-q>", mc.toggleCursor, {
+	desc = "Add or remove a cursor with main cursor",
+})
 
-        -- Exit Multicursor mode
-        map("n", "<C-e>", function()
-            if not mc.cursorsEnabled() then
-                mc.enableCursors()
-            elseif mc.hasCursors() then
-                mc.clearCursors()
-            end
-        end)
+map("n", "<leader>mr", mc.restoreCursors, { desc = "Restore all cursors" })
+map("n", "<leader>mA", mc.alignCursors, { desc = "Align cursor columns" })
 
-        -- bring back cursors if you accidentally clear them
-        map("n", "<leader>mr", mc.restoreCursors, { desc = "Restore all cursors" })
+-- Append/insert for each line of visual selections.
+map("x", "I", mc.insertVisual, { desc = "Insert for each line of visual selections" })
+map("x", "A", mc.appendVisual, { desc = "Append for each line of visual selections" })
 
-        -- Align cursor columns.
-        map("n", "<leader>mA", mc.alignCursors, { desc = "Align cursor columns" })
+-- Match new cursors within visual selections by regex.
+map("x", "m", mc.matchCursors, { desc = "Match new cursors within visual selections by regex" })
 
-        -- Append/insert for each line of visual selections.
-        map("v", "I", mc.insertVisual, { desc = "Insert for each line of visual selections" })
-        map("v", "A", mc.appendVisual, { desc = "Append for each line of visual selections" })
+-- Jumplist support.
+map({ "n", "x" }, "<C-i>", mc.jumpForward, { desc = "Jump forward" })
+map({ "n", "x" }, "<C-o>", mc.jumpBackward, { desc = "Jump backward" })
 
-        -- match new cursors within visual selections by regex.
-        map("v", "m", mc.matchCursors, { desc = "Match new cursors within visual selections by regex" })
+-- Mappings defined in a keymap layer only apply when there are multiple cursors.
+mc.addKeymapLayer(function(layer_set)
+	layer_set({ "n", "x" }, "<C-k>", mc.prevCursor)
+	layer_set({ "n", "x" }, "<C-j>", mc.nextCursor)
+	layer_set({ "n", "x" }, "<C-x>", mc.deleteCursor)
 
-        -- Jumplist support
-        map({ "v", "n" }, "<C-i>", mc.jumpForward, { desc = "Jump forward" })
-        map({ "v", "n" }, "<C-o>", mc.jumpBackward, { desc = "Jump backward" })
+	layer_set("n", "<C-e>", function()
+		if not mc.cursorsEnabled() then
+			mc.enableCursors()
+		else
+			mc.clearCursors()
+		end
+	end)
+end)
 
-        -- Customize how cursors look.
-        local hl = vim.api.nvim_set_hl
-        hl(0, "MultiCursorCursor", { link = "Cursor" })
-        hl(0, "MultiCursorVisual", { link = "Visual" })
-        hl(0, "MultiCursorSign", { link = "SignColumn" })
-        hl(0, "MultiCursorDisabledCursor", { link = "Visual" })
-        hl(0, "MultiCursorDisabledVisual", { link = "Visual" })
-        hl(0, "MultiCursorDisabledSign", { link = "SignColumn" })
-    end
-}
+local hl = vim.api.nvim_set_hl
+hl(0, "MultiCursorCursor", { link = "Cursor" })
+hl(0, "MultiCursorVisual", { link = "Visual" })
+hl(0, "MultiCursorSign", { link = "SignColumn" })
+hl(0, "MultiCursorMatchPreview", { link = "Search" })
+hl(0, "MultiCursorDisabledCursor", { link = "Visual" })
+hl(0, "MultiCursorDisabledVisual", { link = "Visual" })
+hl(0, "MultiCursorDisabledSign", { link = "SignColumn" })

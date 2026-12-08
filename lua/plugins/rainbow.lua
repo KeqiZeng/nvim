@@ -1,5 +1,3 @@
-return {
-    "HiPhish/rainbow-delimiters.nvim",
-    event = "BufReadPost",
-    version = "*",
-}
+vim.pack.add({
+  { src = 'https://github.com/hiphish/rainbow-delimiters.nvim' },
+})
